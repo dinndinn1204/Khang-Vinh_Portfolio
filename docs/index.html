@@ -59,7 +59,7 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:var(-
 <body>
 <div class="top">
   <div class="brand"><div class="mark">KV</div><div>Operations Analytics<small>Portfolio · synthetic data</small></div></div>
-  <nav class="tabs"><a class="tab" href="#forecast">Forecast</a><a class="tab" href="#allocation">Allocation</a><a class="tab" href="#freight">Freight</a><a class="tab" href="#warehouse">Warehouse</a><a class="tab" href="cv.html">CV</a></nav>
+  <nav class="tabs"><a class="tab" href="#forecast">Forecast</a><a class="tab" href="#allocation">Allocation</a><a class="tab" href="#freight">Freight</a><a class="tab" href="#warehouse">Warehouse</a><a class="tab" href="#planning">Materials</a><a class="tab" href="#suppliers">Suppliers</a><a class="tab" href="cv.html">CV</a></nav>
 </div>
 <main class="wrap">
 
@@ -91,9 +91,23 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:var(-
   </div>
   <div class="card"><div class="ch"><div><h3>Picker ranking</h3><p><code>sql/02_picker_ranking.sql</code>: RANK() and gap to team average.</p></div></div><div class="tw"><table id="t-pick"></table></div></div>
 
+  <div class="head" id="planning"><h2>5 · Material planning &amp; safety stock</h2><span>36 materials × 3 models · 60-day build plan · bill of materials, open deliveries and lead times</span></div>
+  <div class="kpis" id="k-pl"></div>
+  <div class="card" data-shot="material_stock"><div class="ch"><div><h3>Projected stock by day</h3><p>Ending stock with today's open deliveries only. Below zero = the line stops.</p></div><div class="sp"></div>
+    <select id="s-mat" aria-label="Material"></select></div><div class="plot" id="c-pl"></div></div>
+  <div class="card"><div class="ch"><div><h3>What to buy</h3><p>Sorted by the day the stock runs out. Expedite = it runs out within the supplier's lead time.</p></div></div><div class="tw"><table id="t-pl"></table></div></div>
+
+  <div class="head" id="suppliers"><h2>6 · Supplier performance &amp; payables</h2><span>1,200 deliveries · 18 suppliers · unpaid invoices as of 31 Dec 2025 · queries in <code>sql/</code></span></div>
+  <div class="kpis" id="k-su"></div>
+  <div class="grid2">
+    <div class="card" data-shot="supplier_ontime"><div class="ch"><div><h3>On-time deliveries by month</h3><p>Share of deliveries received on or before the agreed date.</p></div></div><div class="plot" id="c-so"></div></div>
+    <div class="card" data-shot="payables_aging"><div class="ch"><div><h3>Unpaid invoices by age</h3><p>Million VND; label = number of invoices.</p></div></div><div class="plot" id="c-ag"></div></div>
+  </div>
+  <div class="card"><div class="ch"><div><h3>Supplier scorecard</h3><p><code>sql/05_supplier_ontime.sql</code>: OTIF = on time and in full.</p></div></div><div class="tw"><table id="t-su"></table></div></div>
+
   <div class="foot"><h4>About the data</h4><ul>
     <li>Every number on this page comes from synthetic data made by <code>scripts/generate_data.py</code> (fixed seed). No employer data is used.</li>
-    <li>The methods mirror real work: weekly store forecasting, Min/Max allocation, tariff-based freight costing and warehouse KPI tracking.</li>
+    <li>The methods mirror real work: weekly store forecasting, Min/Max allocation, tariff-based freight costing, warehouse KPI tracking, material planning and supplier follow-up.</li>
   </ul></div>
 </main>
 <script>
@@ -201,6 +215,41 @@ document.fonts.ready.then(()=>{   // draw after Be Vietnam Pro loads, so legend 
       {name:"Cumulative %",type:"line",yAxisIndex:1,data:is.map(x=>x.cumulative_pct),symbolSize:7,lineStyle:{width:2.2,color:tok("ink")},itemStyle:{color:tok("ink")},tooltip:{valueFormatter:v=>v+" %"}}]});
   document.getElementById("t-pick").innerHTML="<thead><tr><th>Picker</th><th>Days</th><th>Lines / day</th><th>On-time %</th><th>Rank volume</th><th>Rank on-time</th><th>vs team avg</th></tr></thead><tbody>"+
     w.pickers.map(p=>`<tr><td>${p.rank_volume<=3?`<span class="tag top">${p.picker_id}</span>`:p.picker_id}</td><td>${p.days_worked}</td><td>${n1(p.lines_per_day)}</td><td>${n1(p.on_time_pct)}</td><td>${p.rank_volume}</td><td>${p.rank_on_time}</td><td style="color:${p.vs_team_avg>=0?tok("good"):tok("bad")}">${p.vs_team_avg>0?"+":""}${n1(p.vs_team_avg)}</td></tr>`).join("")+"</tbody>"; }
+
+/* ---------- 5. material planning ---------- */
+{ const p=D.planning, s=S.planning, el=document.getElementById("s-mat");
+  document.getElementById("k-pl").innerHTML=
+    kpi("Materials that run out",`${s.runs_out}<span class="of"> / ${s.materials}</span>`,`within ${s.days} days, if nothing more is ordered`,"hero")+
+    kpi("Need expediting",n0(s.expedite),"run out before a new order could arrive")+
+    kpi("Already covered",n0(s.covered),"no new order needed in this plan","good")+
+    kpi("Suggested purchase",`${n1(s.buy_bn_vnd)}<span class="of"> bn VND</span>`,`back to safety stock, rounded up to MOQ · ${n0(s.bikes)} bikes`);
+  el.innerHTML=p.materials.map(m=>`<option value="${m.material}">${m.material} · ${m.status}</option>`).join("");
+  const draw=()=>{ const m=p.materials.find(x=>x.material===el.value);
+    chart("c-pl",{legend:LEG,tooltip:{trigger:"axis",...TTS,valueFormatter:n0},xAxis:{type:"category",data:p.days,boundaryGap:false,...axisX,axisLine:{onZero:false,lineStyle:{color:tok("line")}},axisLabel:{color:tok("muted"),formatter:v=>v.slice(5)}},
+      yAxis:{type:"value",...axisY,axisLabel:{color:tok("faint"),formatter:n0}},
+      series:[{name:"Projected stock",type:"line",symbol:"none",data:p.stock[m.material],lineStyle:{width:2.4,color:tok("brand")},itemStyle:{color:tok("brand")},
+          markLine:{silent:true,symbol:"none",label:{show:false},lineStyle:{color:tok("bad"),type:"solid",width:1.2},data:[{yAxis:0}]}},
+        {name:"Safety stock",type:"line",symbol:"none",data:p.days.map(()=>m.safety_stock),lineStyle:{width:1.6,type:"dashed",color:tok("indigo")},itemStyle:{color:tok("indigo")}}]}); };
+  el.onchange=draw; draw();
+  document.getElementById("t-pl").innerHTML="<thead><tr><th>Material</th><th>Status</th><th>On hand</th><th>Open deliveries</th><th>60-day need</th><th>Safety stock</th><th>Runs out on day</th><th>Lead time (days)</th><th>Buy</th><th>Value (M VND)</th></tr></thead><tbody>"+
+    p.materials.map(m=>`<tr><td>${m.material}</td><td>${m.expedite?'<span class="tag top">Expedite</span>':m.status}</td><td>${n0(m.on_hand)}</td><td>${n0(m.inbound)}</td><td>${n0(m.need)}</td><td>${n0(m.safety_stock)}</td><td>${n0(m.short_day)}</td><td>${m.lead}</td><td>${n0(m.buy_qty)}</td><td>${n1(m.buy_m)}</td></tr>`).join("")+"</tbody>"; }
+
+/* ---------- 6. suppliers ---------- */
+{ const p=D.suppliers, s=S.suppliers;
+  document.getElementById("k-su").innerHTML=
+    kpi("On-time deliveries",`${n1(s.on_time_pct)}<span class="of"> %</span>`,`${n0(s.deliveries)} deliveries`,"hero")+
+    kpi("On time and in full",`${n1(s.otif_pct)}<span class="of"> %</span>`,`best: ${s.best} · lowest: ${s.worst}`)+
+    kpi("Unpaid invoices",`${n1(s.unpaid_bn_vnd)}<span class="of"> bn VND</span>`,`${n0(s.unpaid_invoices)} invoices`)+
+    kpi("Overdue share",`${n1(s.overdue_pct)}<span class="of"> %</span>`,"of the unpaid amount is past its due date");
+  chart("c-so",{tooltip:{trigger:"axis",...TTS,valueFormatter:v=>n1(v)+" %"},grid:{left:8,right:16,top:16,bottom:8,containLabel:true},
+    xAxis:{type:"category",data:p.months,...axisX},yAxis:{type:"value",min:50,max:100,...axisY,axisLabel:{color:tok("faint"),formatter:v=>v+" %"}},
+    series:[{name:"On-time %",type:"line",data:p.on_time,symbolSize:7,lineStyle:{width:2.4},itemStyle:{color:tok("brand")}}]});
+  chart("c-ag",{tooltip:{trigger:"axis",axisPointer:{type:"shadow"},...TTS,valueFormatter:v=>n1(v)+" M VND"},grid:{left:8,right:8,top:24,bottom:8,containLabel:true},
+    xAxis:{type:"category",data:p.aging.map(a=>a.bucket),...axisX,axisLabel:{color:tok("muted"),interval:0,fontSize:11}},yAxis:{type:"value",...axisY,axisLabel:{color:tok("faint"),formatter:n0}},
+    series:[{name:"Unpaid",type:"bar",barMaxWidth:48,data:p.aging.map((a,i)=>({value:a.amount_m,itemStyle:{color:i<2?"#CBD5E1":tok("brand")}})),itemStyle:{borderRadius:[4,4,0,0]},
+      label:{show:true,position:"top",color:tok("muted"),fontSize:11,formatter:x=>p.aging[x.dataIndex].invoices+" inv."}}]});
+  document.getElementById("t-su").innerHTML="<thead><tr><th>Supplier</th><th>Deliveries</th><th>On-time %</th><th>OTIF %</th><th>Avg days late</th><th>Spend share %</th><th>Rank</th></tr></thead><tbody>"+
+    p.scorecard.map(r=>`<tr><td>${r.rank_otif<=3?`<span class="tag top">${r.supplier}</span>`:r.supplier}</td><td>${r.deliveries}</td><td>${n1(r.on_time_pct)}</td><td>${n1(r.otif_pct)}</td><td>${n1(r.avg_days_late)}</td><td>${n1(r.spend_share_pct)}</td><td>${r.rank_otif}</td></tr>`).join("")+"</tbody>"; }
 });
 </script>
 </body>

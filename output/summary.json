@@ -52,5 +52,26 @@
     "month_end_lift_pct": 31.5,
     "on_time_month_end_pct": 83.9,
     "on_time_rest_pct": 92.2
+  },
+  "planning": {
+    "materials": 36,
+    "days": 60,
+    "bikes": 6573,
+    "runs_out": 21,
+    "below_ss": 3,
+    "covered": 12,
+    "expedite": 3,
+    "buy_bn_vnd": 39.82
+  },
+  "suppliers": {
+    "suppliers": 18,
+    "deliveries": 1200,
+    "on_time_pct": 82.2,
+    "otif_pct": 77.7,
+    "unpaid_bn_vnd": 15.93,
+    "unpaid_invoices": 156,
+    "overdue_pct": 23.9,
+    "best": "Supplier 13",
+    "worst": "Supplier 11"
   }
 }

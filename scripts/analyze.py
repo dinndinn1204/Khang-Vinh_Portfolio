@@ -1,4 +1,4 @@
-"""Run the four portfolio projects on the synthetic data.
+"""Run the six portfolio projects on the synthetic data.
 
 Writes result tables to output/, headline numbers to output/summary.json and the chart series to docs/data.js
 (read by the dashboard docs/index.html; scripts/shoot.mjs turns its chart cards into charts/*.png).
@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from allocation import allocate, self_check
+from planning import plan_materials, self_check as planning_check
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA, OUT, DOCS, SQL = ROOT / "data", ROOT / "output", ROOT / "docs", ROOT / "sql"
@@ -147,12 +148,56 @@ def warehouse(con):
                            "issues": c.to_dict("records"), "pickers": b.to_dict("records")}
 
 
+# ---------- 5. Material planning & safety stock ----------
+def planning():
+    planning_check()
+    plan, bom, mats, inb = (pd.read_csv(DATA / f"{n}.csv") for n in ("build_plan", "bom", "materials", "inbound"))
+    r, ending = plan_materials(plan, bom, mats, inb)
+    r["buy_vnd"] = r["buy_qty"] * r["unit_cost_vnd"]
+    r.to_csv(OUT / "material_plan.csv", index=False)
+    n = r["status"].value_counts()
+    summary["planning"] = {"materials": len(r), "days": int(plan["day"].nunique()), "bikes": int(plan["planned_bikes"].sum()),
+                           "runs_out": int(n.get("Runs out", 0)), "below_ss": int(n.get("Below safety stock", 0)), "covered": int(n.get("Covered", 0)),
+                           "expedite": int(r["expedite"].sum()), "buy_bn_vnd": round(r["buy_vnd"].sum() / 1e9, 2)}
+    order = r.assign(k=r["short_day"].fillna(999)).sort_values(["k", "material"])
+    charts["planning"] = {"days": list(ending.columns), "stock": {k: [int(v) for v in ending.loc[k]] for k in order["material"]},
+                          "materials": [{"material": x.material, "kind": x.kind, "on_hand": x.on_hand, "inbound": x.inbound, "need": x.need,
+                                         "safety_stock": x.safety_stock, "short_day": None if pd.isna(x.short_day) else int(x.short_day),
+                                         "lead": x.lead_time_days, "buy_qty": x.buy_qty, "buy_m": round(x.buy_vnd / 1e6, 1), "status": x.status,
+                                         "expedite": bool(x.expedite)} for x in order.itertuples()]}
+
+
+# ---------- 6. Supplier performance & payables (SQL) ----------
+def suppliers(con):
+    d = pd.read_csv(DATA / "supplier_deliveries.csv")
+    d.to_sql("supplier_deliveries", con, index=False)
+    s, a = run_sql(con, "05_supplier_ontime.sql"), run_sql(con, "06_payables_aging.sql")
+    s.to_csv(OUT / "supplier_scorecard.csv", index=False)
+    a.to_csv(OUT / "payables_aging.csv", index=False)
+    late = d["received"] > d["eta"]
+    open_ = d["paid_date"].isna()
+    assert a["amount_vnd"].sum() == d.loc[open_, "invoice_vnd"].sum(), "aging buckets add up to the unpaid total"
+    month = d["received"].str[:7]
+    keep = month < "2026"
+    ot = (100 * (~late)[keep].groupby(month[keep]).mean())
+    summary["suppliers"] = {"suppliers": len(s), "deliveries": len(d), "on_time_pct": round(100 * (~late).mean(), 1),
+                            "otif_pct": round(100 * (~late & (d["received_qty"] >= d["ordered_qty"])).mean(), 1),
+                            "unpaid_bn_vnd": round(a["amount_vnd"].sum() / 1e9, 2), "unpaid_invoices": int(a["invoices"].sum()),
+                            "overdue_pct": round(100 * a.loc[a["bucket"].str.contains("late$"), "amount_vnd"].sum() / a["amount_vnd"].sum(), 1),
+                            "best": s.iloc[0]["supplier"], "worst": s.iloc[-1]["supplier"]}
+    charts["suppliers"] = {"months": ot.index.tolist(), "on_time": r1(ot), "scorecard": s.astype(object).where(s.notna(), None).to_dict("records"),
+                           "aging": [{"bucket": x.bucket[2:], "invoices": x.invoices, "amount_m": round(x.amount_vnd / 1e6, 1), "share": x.share_pct}
+                                     for x in a.itertuples()]}
+
+
 if __name__ == "__main__":
     con = sqlite3.connect(":memory:")
     forecasting()
     allocation()
     freight(con)
     warehouse(con)
+    planning()
+    suppliers(con)
     (OUT / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     (DOCS / "data.js").write_text("window.DATA = " + json.dumps({"summary": summary, **charts}, ensure_ascii=False) + ";\n", encoding="utf-8")
     print(json.dumps(summary, indent=2, ensure_ascii=False))

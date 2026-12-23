@@ -108,6 +108,56 @@ def orders():
                                        "picker_id", "lines", "issue_reason"])
 
 
+# ---------- 5. Material planning (3 models, 36 materials, 60-day build plan) ----------
+def materials():
+    r = np.random.default_rng(505)   # own seed: adding this project leaves the older datasets unchanged
+    days = pd.date_range("2026-01-05", periods=60, freq="D")
+    models = {"Model A": 60, "Model B": 40, "Model C": 25}
+    plan = pd.DataFrame([(d.date(), m, 0 if d.dayofweek == 6 else int(r.poisson(q))) for d in days for m, q in models.items()],
+                        columns=["day", "model", "planned_bikes"])
+    kinds = {"Frame": 6, "Battery": 5, "Electronics": 8, "Plastic": 9, "Fastener": 8}
+    mats, bom, inbound = [], [], []
+    for kind, n in kinds.items():
+        for i in range(1, n + 1):
+            code = f"{kind[:3].upper()}-{i:02d}"
+            shared = r.random() < 0.5
+            used = list(models) if shared else [str(r.choice(list(models)))]
+            per = int(r.integers(4, 16)) if kind == "Fastener" else 1
+            bom += [(m, code, per) for m in used]
+            daily = sum(models[m] for m in used) * per * 6 / 7
+            lead = int(r.integers(7, 31))
+            cost = {"Frame": 900, "Battery": 5200, "Electronics": 650, "Plastic": 120, "Fastener": 1}[kind] * r.uniform(0.6, 1.4) * 1000
+            moq = int(max(50, round(daily * r.uniform(2, 8), -1)))
+            mats.append((code, kind, int(daily * r.uniform(4, 75)), lead, round(lead * r.uniform(0.05, 0.3), 1), moq, int(round(cost, -2))))
+            for _ in range(int(r.integers(0, 3))):
+                inbound.append((code, days[int(r.integers(1, 45))].date(), int(daily * r.uniform(5, 20))))
+    return (plan, pd.DataFrame(bom, columns=["model", "material", "qty_per_bike"]),
+            pd.DataFrame(mats, columns=["material", "kind", "on_hand", "lead_time_days", "lead_time_sd", "moq", "unit_cost_vnd"]),
+            pd.DataFrame(inbound, columns=["material", "eta", "qty"]))
+
+
+# ---------- 6. Supplier deliveries and invoices (18 suppliers, 2025) ----------
+def suppliers():
+    r = np.random.default_rng(606)
+    rows = []
+    prof = {f"Supplier {i:02d}": (r.uniform(0.03, 0.45), int(r.choice([30, 45, 60])), r.uniform(0.5, 3)) for i in range(1, 19)}
+    names, w = list(prof), np.array([p[2] for p in prof.values()])
+    today = pd.Timestamp("2025-12-31")
+    for i in range(1200):
+        s = str(r.choice(names, p=w / w.sum()))
+        late_p, term, size = prof[s]
+        eta = pd.Timestamp("2025-01-06") + pd.Timedelta(days=int(r.integers(0, 350)))
+        got = eta + pd.Timedelta(days=int(r.integers(1, 15)) if r.random() < late_p else -int(r.integers(0, 3)))
+        due = got + pd.Timedelta(days=term)
+        paid = due + pd.Timedelta(days=int(r.normal(4, 12)))
+        if r.random() < 0.03:
+            paid += pd.Timedelta(days=90)   # disputed invoices stay open for a long time
+        ordered = int(r.integers(50, 2000))
+        rows.append((f"DLV{i + 1:05d}", s, eta.date(), got.date(), ordered, int(ordered * (r.uniform(0.8, 0.99) if r.random() < 0.08 else 1)),
+                     int(round(size * r.lognormal(17.3, 0.8), -3)), due.date(), paid.date() if paid <= today else ""))
+    return pd.DataFrame(rows, columns=["delivery_id", "supplier", "eta", "received", "ordered_qty", "received_qty", "invoice_vnd", "due_date", "paid_date"])
+
+
 if __name__ == "__main__":
     demand().to_csv(DATA / "store_demand.csv", index=False)
     s, p = allocation()
@@ -118,5 +168,8 @@ if __name__ == "__main__":
     t.to_csv(DATA / "freight_tariff.csv", index=False)
     dz.to_csv(DATA / "diesel_price.csv", index=False)
     orders().to_csv(DATA / "warehouse_orders.csv", index=False)
+    for df, n in zip(materials(), ("build_plan", "bom", "materials", "inbound")):
+        df.to_csv(DATA / f"{n}.csv", index=False)
+    suppliers().to_csv(DATA / "supplier_deliveries.csv", index=False)
     for f in sorted(DATA.glob("*.csv")):
         print(f"{f.name:28s} {sum(1 for _ in f.open()) - 1:>7,} rows")
